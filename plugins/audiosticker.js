@@ -23,7 +23,7 @@ const execFileAsync = (bin, args, opts = {}) =>
 		maxBuffer: 64 * 1024 * 1024,
 		...opts
 	})
-const MAX_DURATION = 50
+const MAX_DURATION = 45
 const SESSION_SECONDS = 60
 const DEFAULT_PACK = 'NOBITA-MD'
 const DEFAULT_AUTHOR = 'HAMID-FIDA'
