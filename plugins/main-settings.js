@@ -551,6 +551,48 @@ async (conn, mek, m, { from, reply, isCreator, args, prefix, updateUserConfig, u
 });
 
 // ===============================
+// ANTI VIEW ONCE COMMAND
+// ===============================
+cmd({
+    pattern: "antiviewonce",
+    alias: ["antivv"],
+    desc: "Toggle anti-view-once\n\n*Options:*\n• on - View once aate hi usko bot ke apne number par bhej do\n• off - Disable anti-view-once",
+    category: "settings",
+    react: "👁️",
+    filename: __filename
+},
+async (conn, mek, m, { from, reply, isCreator, args, prefix, updateUserConfig, userConfig, sanitizedNumber }) => {
+    if (!isCreator) {
+        return reply("*📛 ᴛʜɪs ɪs ᴀɴ ᴏᴡɴᴇʀ ᴄᴏᴍᴍᴀɴᴅ.*");
+    }
+
+    if (!args[0]) {
+        return reply(`📌 *Usᴀɢᴇ:* antiviewonce on/off\n*Cᴜʀʀᴇɴᴛ:* ${userConfig.ANTIVIEWONCE === 'true' ? 'on' : 'off'}\n\n*Oᴘᴛɪᴏɴs:*\n• on - View once aate hi bot ke apne number par bhej do\n• off - Disable anti-view-once`);
+    }
+
+    const value = args[0].toLowerCase();
+    if (value !== 'on' && value !== 'off') {
+        return reply("❌ Please use: on or off");
+    }
+
+    let configValue;
+    let response = "";
+
+    if (value === "on") {
+        configValue = "true";
+        response = "✅ Anti-view-once set to ON\n\nView once message aate hi uski image/video/audio bot ke apne number par bhej di jayegi.";
+    } else {
+        configValue = "false";
+        response = "✅ Anti-view-once set to OFF\n\nView once messages ab auto-forward nahi honge.";
+    }
+
+    userConfig.ANTIVIEWONCE = configValue;
+    await updateUserConfig(sanitizedNumber, userConfig);
+
+    await reply(response);
+});
+
+// ===============================
 // ANTI DELETE COMMAND
 // ===============================
 cmd({
