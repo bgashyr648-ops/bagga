@@ -3,27 +3,29 @@ const config = require("../config");
 const { downloadContentFromMessage, getContentType } = require("@whiskeysockets/baileys");
 const { loadMessage } = require("../lib/store");
 
-// Store me save hue message se view once media nikalo (url + directPath + mediaKey)
-// Stored message me viewOnceMessage / viewOnceMessageV2 wrapper waise hi rehta hai
-// jaisa WhatsApp ne bheja tha, kyunki saveMessage sms() unwrap se pehle hota hai.
-function extractViewOnceMedia(webMsg) {
-  const msg = webMsg && webMsg.message ? webMsg.message : null;
-  if (!msg) return null;
-  let inner = null;
-  if (msg.viewOnceMessage && msg.viewOnceMessage.message) {
-    inner = msg.viewOnceMessage.message;
-  } else if (msg.viewOnceMessageV2 && msg.viewOnceMessageV2.message) {
-    inner = msg.viewOnceMessageV2.message;
-  } else if (msg.ephemeralMessage && msg.ephemeralMessage.message) {
-    const eph = msg.ephemeralMessage.message;
-    if (eph.viewOnceMessage && eph.viewOnceMessage.message) inner = eph.viewOnceMessage.message;
-    else if (eph.viewOnceMessageV2 && eph.viewOnceMessageV2.message) inner = eph.viewOnceMessageV2.message;
+// View once media nikalo. WhatsApp view once 3 forms me bhejta hai:
+// 1) wrapped: viewOnceMessage / viewOnceMessageV2 ke andar image/video/audio
+// 2) bare: seedha imageMessage/videoMessage/audioMessage jis par viewOnce: true ho
+//    (user ke log me yehi form tha - is liye pehla version store me dhoondh nahi paya)
+// 3) ephemeralMessage ke andar wrapped ya bare
+// strict=true: sirf viewOnce flag wali media; strict=false: url/directPath wali koi bhi media
+function findViewOnceMedia(content, strict) {
+  if (!content || typeof content !== "object") return null;
+  if (content.ephemeralMessage && content.ephemeralMessage.message) {
+    const found = findViewOnceMedia(content.ephemeralMessage.message, strict);
+    if (found) return found;
   }
-  if (!inner) return null;
-  const type = getContentType(inner);
+  if (content.viewOnceMessage && content.viewOnceMessage.message) {
+    return findViewOnceMedia(content.viewOnceMessage.message, strict);
+  }
+  if (content.viewOnceMessageV2 && content.viewOnceMessageV2.message) {
+    return findViewOnceMedia(content.viewOnceMessageV2.message, strict);
+  }
+  const type = getContentType(content);
   if (type !== "imageMessage" && type !== "videoMessage" && type !== "audioMessage") return null;
-  const media = inner[type];
+  const media = content[type];
   if (!media || (!media.url && !media.directPath)) return null;
+  if (strict && media.viewOnce !== true) return null;
   return { type, media };
 }
 
@@ -89,25 +91,64 @@ cmd({
 
     const DESCRIPTION = userConfig?.DESCRIPTION || config.DESCRIPTION;
     const options = { quoted: message };
+    let storeState = "miss"; // miss | no-media | download-fail
 
     // 1) Pehle store se recover karo: key -> stored message -> url + directPath -> download
     try {
       const stored = await loadMessage(targetId);
-      const found = stored ? extractViewOnceMedia(stored.message) : null;
-      if (found) {
-        const buffer = await downloadViewOnceBuffer(found.type, found.media);
-        const messageContent = buildViewOnceContent(
-          found.type, buffer, found.media, found.media.caption || "", DESCRIPTION
-        );
-        if (messageContent) {
-          return await client.sendMessage(from, messageContent, options);
+      if (stored && stored.message) {
+        const found = findViewOnceMedia(stored.message.message, true)
+          || findViewOnceMedia(stored.message.message, false);
+        if (found) {
+          try {
+            const buffer = await downloadViewOnceBuffer(found.type, found.media);
+            const messageContent = buildViewOnceContent(
+              found.type, buffer, found.media, found.media.caption || "", DESCRIPTION
+            );
+            if (messageContent) {
+              return await client.sendMessage(from, messageContent, options);
+            }
+          } catch (e) {
+            console.error("vv store download Error:", e);
+            storeState = "download-fail";
+          }
+        } else {
+          storeState = "no-media";
         }
       }
     } catch (e) {
       console.error("vv store Error:", e);
     }
 
-    // 2) Fallback: quoted message se direct download (store saaf ho gaya ho to)
+    // 2) Quoted message se direct: url + directPath nikal kar download karo
+    // (reply karte waqt WhatsApp quoted media ki keys aksar hata deta hai, is liye ye sirf backup hai)
+    if (match && match.quoted) {
+      try {
+        let qcontent = null;
+        if (match.quoted.message) {
+          qcontent = match.quoted.message;
+        } else if (match.quoted.mtype) {
+          qcontent = {};
+          qcontent[match.quoted.mtype] = match.quoted;
+        }
+        const qfound = qcontent
+          ? (findViewOnceMedia(qcontent, true) || findViewOnceMedia(qcontent, false))
+          : null;
+        if (qfound) {
+          const buffer = await downloadViewOnceBuffer(qfound.type, qfound.media);
+          const messageContent = buildViewOnceContent(
+            qfound.type, buffer, qfound.media, qfound.media.caption || qfound.media.text || "", DESCRIPTION
+          );
+          if (messageContent) {
+            return await client.sendMessage(from, messageContent, options);
+          }
+        }
+      } catch (e) {
+        console.error("vv quoted direct Error:", e);
+      }
+    }
+
+    // 3) Aakhri fallback: purana quoted.download()
     if (match && match.quoted && typeof match.quoted.download === "function") {
       try {
         const buffer = await match.quoted.download();
@@ -129,8 +170,19 @@ cmd({
       }
     }
 
+    // Alag-alag wajah, alag jawab - taake pata chale asal masla kya hai
+    if (storeState === "download-fail") {
+      return await client.sendMessage(from, {
+        text: "❌ Media mil gaya lekin download nahi ho saka.\nShayad view once pehle khul chuka hai — khulne ke baad WhatsApp media hata deta hai. `.antiviewonce on` rakhein to aate hi save ho jata hai."
+      }, { quoted: message });
+    }
+    if (storeState === "no-media") {
+      return await client.sendMessage(from, {
+        text: "❌ Store me message mil gaya lekin usme view once media nahi mila."
+      }, { quoted: message });
+    }
     return await client.sendMessage(from, {
-      text: "❌ Store me ye view once message nahi mila.\nStore har 5 minute me saaf ho jata hai, is liye view once aate hi foran .vv use karein, ya `.antiviewonce on` rakhein."
+      text: "❌ Store me ye view once message nahi mila.\nBot restart hone par store file mit jati hai, aur store har 5 minute me saaf bhi hota hai. Is liye view once aate hi foran .vv use karein, ya `.antiviewonce on` rakhein."
     }, { quoted: message });
   } catch (error) {
     console.error("vv Error:", error);
