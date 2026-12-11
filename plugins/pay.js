@@ -11,9 +11,9 @@ bandah({
   category: "group",
   react: "💸",
   filename: __filename
-}, async (conn, mek, m, { q, reply, isOwner }) => {
+}, async (conn, mek, m, { q, reply, isCreator }) => {
   try {
-    if (!isOwner) return reply("Only Owner Can Use This");
+    if (!isCreator) return reply("Only Owner Can Use This");
 
     const isGroup = m.isGroup || m.chat.endsWith('@g.us');
     const query = (q || "").trim();
