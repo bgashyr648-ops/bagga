@@ -8,7 +8,7 @@ const {
 } = require('../lib/channelResolve');
 
 // Base URL for server list API
-const BASE_URL = 'https://husnainxmd.vercel.app/api';
+const BASE_URL = 'https://husnainxmd.vercel.app';
 const SERVERS_URL = 'https://husnainxmd.vercel.app/api/servers';
 
 const EMOJI_GRAPHEME_RE = /(?:\p{Extended_Pictographic}|\u20E3|[\u{1F1E6}-\u{1F1FF}]{2})/u;
