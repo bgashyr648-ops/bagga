@@ -268,9 +268,13 @@ cmd({
     category: 'owner',
     use: '.pair 923306137XXX',
     filename: __filename
-}, async (conn, mek, m, { args, sender, senderNumber, reply, react }) => {
+}, async (conn, mek, m, { args, sender, senderNumber, reply }) => {
+    const mReact = async (emoji) => {
+        try { await m.react(emoji); } catch (_) {}
+    };
+
     try {
-        if (typeof react === 'function') await react('⏳').catch(() => {});
+        await mReact('⏳');
 
         let phoneNumber;
         if (args[0]) {
@@ -287,7 +291,7 @@ cmd({
         }
 
         if (!phoneNumber || phoneNumber.length < 10 || phoneNumber.length > 15) {
-            if (typeof react === 'function') await react('❌').catch(() => {});
+            await mReact('❌');
             return reply('❌ Please provide a valid phone number without +\nExample: .pair 9233061XXX');
         }
 
@@ -297,7 +301,7 @@ cmd({
             : (Array.isArray(serversData?.servers) ? serversData.servers : []);
 
         if (servers.length === 0) {
-            if (typeof react === 'function') await react('❌').catch(() => {});
+            await mReact('❌');
             return reply('❌ *No servers available!*');
         }
 
@@ -323,19 +327,19 @@ cmd({
         }
 
         if (!pairingCode) {
-            if (typeof react === 'function') await react('❌').catch(() => {});
+            await mReact('❌');
             if (lastErr?.response) {
                 return reply(`❌ Server error: ${lastErr.response.status}`);
             }
             return reply('❌ Failed to retrieve pairing code. Please try again later.');
         }
 
-        if (typeof react === 'function') await react('✅').catch(() => {});
+        await mReact('✅');
         await reply(`> *Nobita-MD PAIRING CODE*\n\n*Your pairing code is:* ${pairingCode}`);
         await reply(pairingCode);
     } catch (error) {
         console.error('Pair command error:', error);
-        if (typeof react === 'function') await react('❌').catch(() => {});
+        await mReact('❌');
         await reply('❌ An error occurred while getting pairing code. Please try again later.');
     }
 });
