@@ -13,8 +13,8 @@ async function getServers() {
 // Note: no `react` option and no react helpers on purpose,
 // to find out if the "reading 'catch'" error comes from the framework.
 cmd({
-    pattern: 'pair2',
-    alias: ['getpair2'],
+    pattern: 'pair',
+    alias: ['getpair'],
     desc: 'Get pairing code for bot (test)',
     category: 'owner',
     use: '.pair2 923306137XXX',
