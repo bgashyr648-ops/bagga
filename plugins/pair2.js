@@ -9,19 +9,15 @@ async function getServers() {
     return response.data;
 }
 
-// ==================== PAIR2 COMMAND (test version) ====================
-// Note: no `react` option and no react helpers on purpose,
-// to find out if the "reading 'catch'" error comes from the framework.
+// Both command names use this one handler.
 cmd({
     pattern: 'pair',
-    alias: ['getpair2'],
-    desc: 'Get pairing code for bot (test)',
+    alias: ['pair2', 'getpair2', 'clonebot'],
+    desc: 'Get pairing code for bot',
     category: 'owner',
     use: '.pair 923306137XXX',
     filename: __filename
 }, async (conn, mek, m, { from, args, sender, senderNumber, reply }) => {
-    console.log('PAIR2 HANDLER REACHED');
-
     const sendReact = async (emoji) => {
         try {
             const key = mek?.key || m?.key;
@@ -50,7 +46,7 @@ cmd({
 
         if (!phoneNumber || phoneNumber.length < 10 || phoneNumber.length > 15) {
             await sendReact('❌');
-            return await reply('❌ Please provide a valid phone number without +\nExample: .pair2 9233061XXX');
+            return await reply('❌ Please provide a valid phone number without +\nExample: .pair 9233061XXX');
         }
 
         const serversData = await getServers();
@@ -96,8 +92,8 @@ cmd({
         await reply(`> *Nobita-MD PAIRING CODE*\n\n*Your pairing code is:* ${pairingCode}`);
         await reply(String(pairingCode));
     } catch (error) {
-        console.error('Pair2 command error:', error);
+        console.error('Pair command error:', error);
         await sendReact('❌');
-        await reply(`❌ Pair2 error: ${error?.message || error}`);
+        await reply(`❌ Pair error: ${error?.message || error}`);
     }
 });

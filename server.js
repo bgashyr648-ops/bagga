@@ -1,6 +1,5 @@
 const { cmd } = require('../command');
 const axios = require('axios');
-const { lidToPhone } = require('../lib/functions');
 const {
     safeNewsletterMetadata,
     resolveChannelTarget,
@@ -256,91 +255,6 @@ cmd({
         console.error('Status command error:', error);
         await safeReact('❌');
         await reply('❌ Error checking server status.');
-    }
-});
-
-// ==================== PAIR COMMAND ====================
-cmd({
-    pattern: 'pair2',
-    alias: ['getpair2', 'clonebot'],
-    react: '✅',
-    desc: 'Get pairing code for bot',
-    category: 'owner',
-    use: '.pair2 923306137XXX',
-    filename: __filename
-}, async (conn, mek, m, { args, sender, senderNumber, reply }) => {
-    const mReact = async (emoji) => {
-        try { await m.react(emoji); } catch (_) {}
-    };
-
-    try {
-        await mReact('⏳');
-
-        let phoneNumber;
-        if (args[0]) {
-            phoneNumber = args[0].trim().replace(/[^0-9]/g, '');
-        } else if (sender && sender.includes('@lid')) {
-            try {
-                const convertedNumber = await lidToPhone(conn, sender);
-                phoneNumber = convertedNumber ? convertedNumber.replace(/[^0-9]/g, '') : senderNumber;
-            } catch (_) {
-                phoneNumber = senderNumber;
-            }
-        } else {
-            phoneNumber = senderNumber;
-        }
-
-        if (!phoneNumber || phoneNumber.length < 10 || phoneNumber.length > 15) {
-            await mReact('❌');
-            return reply('❌ Please provide a valid phone number without +\nExample: .pair 9233061XXX');
-        }
-
-        const serversData = await getServers();
-        const servers = Array.isArray(serversData)
-            ? serversData
-            : (Array.isArray(serversData?.servers) ? serversData.servers : []);
-
-        if (servers.length === 0) {
-            await mReact('❌');
-            return reply('❌ *No servers available!*');
-        }
-
-        const shuffled = [...servers].sort(() => Math.random() - 0.5);
-        let pairingCode = null;
-        let lastErr = null;
-
-        for (const srv of shuffled.slice(0, 3)) {
-            const srvUrl = String(srv.url || '').replace(/\/+$/, '');
-            if (!srvUrl) continue;
-            try {
-                const response = await axios.get(`${srvUrl}/code`, {
-                    params: { number: phoneNumber },
-                    timeout: 20000
-                });
-                if (response.data && response.data.code) {
-                    pairingCode = response.data.code;
-                    break;
-                }
-            } catch (err) {
-                lastErr = err;
-            }
-        }
-
-        if (!pairingCode) {
-            await mReact('❌');
-            if (lastErr?.response) {
-                return reply(`❌ Server error: ${lastErr.response.status}`);
-            }
-            return reply('❌ Failed to retrieve pairing code. Please try again later.');
-        }
-
-        await mReact('✅');
-        await reply(`> *Nobita-MD PAIRING CODE*\n\n*Your pairing code is:* ${pairingCode}`);
-        await reply(pairingCode);
-    } catch (error) {
-        console.error('Pair command error:', error);
-        await mReact('❌');
-        await reply('❌ An error occurred while getting pairing code. Please try again later.');
     }
 });
 
