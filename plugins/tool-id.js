@@ -32,6 +32,29 @@ cmd({
     from, isGroup, reply, sender, fromMe, botNumber2
 }) => {
     try {
+        // Group link diya ho to bina join kiye us group ka JID
+        if (m.text && m.text.includes('chat.whatsapp.com/')) {
+            const gMatch = m.text.match(/chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9_-]{10,})/);
+            if (!gMatch) return reply("⚠️ *Invalid group link format.*\n\nMake sure it looks like:\nhttps://chat.whatsapp.com/xxxxxxxxx");
+
+            let gInfo;
+            try {
+                gInfo = await conn.groupGetInviteInfo(gMatch[1]);
+            } catch (e) {
+                return reply("❌ Failed to fetch group info. Link purana ya reset ho sakta hai.");
+            }
+
+            if (!gInfo || !gInfo.id) return reply("❌ Group not found or inaccessible.");
+
+            const groupJID = gInfo.id.endsWith('@g.us') ? gInfo.id : `${gInfo.id}@g.us`;
+            const members = gInfo.size || gInfo.participants?.length || null;
+            let gMsg = `> *Group:* ${gInfo.subject || 'Unknown'}\n`;
+            if (members) gMsg += `> *Members:* ${members}\n`;
+            gMsg += `> *Group JID:* ${groupJID}`;
+            await reply(gMsg);
+            return reply(groupJID);
+        }
+
         // Check if user is asking for channel ID
         if (m.text && m.text.includes('whatsapp.com/channel/')) {
             const match = m.text.match(/whatsapp\.com\/channel\/([\w-]+)/);
