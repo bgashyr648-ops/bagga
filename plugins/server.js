@@ -1,35 +1,24 @@
-const { cmd } = require('../command');
+const { cmd, commands } = require('../command');
 const axios = require('axios');
 const { lidToPhone } = require('../lib/functions');
-const {
-    safeNewsletterMetadata,
-    resolveChannelTarget,
-    extractChannelName,
-} = require('../lib/channelResolve');
 
 // Base URL for server list API
-const BASE_URL = 'https://husnainxmd.vercel.app';
-const SERVERS_URL = 'https://husnainxmd.vercel.app/api/servers';
-
-const EMOJI_GRAPHEME_RE = /(?:\p{Extended_Pictographic}|\u20E3|[\u{1F1E6}-\u{1F1FF}]{2})/u;
-const graphemeSegmenter = typeof Intl !== 'undefined' && Intl.Segmenter
-    ? new Intl.Segmenter('en', { granularity: 'grapheme' })
-    : null;
+const BASE_URL = 'https://bagamd.vercel.app';
 
 // Function to fetch server list from API
 async function getServers() {
     try {
-        const response = await axios.get(SERVERS_URL, { timeout: 10000 });
+        const response = await axios.get(`${BASE_URL}/servers`, { timeout: 10000 });
         return response.data;
     } catch (error) {
-        console.error('Error fetching servers:', error);
+        console.error("Error fetching servers:", error);
         throw error;
     }
 }
 
 // Function to get status emoji based on count
 function getCountStatus(count) {
-    if (count >= 50) return '🔴';
+    if (count === 50) return '🔴';
     if (count >= 40) return '🟣';
     if (count >= 30) return '🟡';
     if (count >= 20) return '🟠';
@@ -37,205 +26,162 @@ function getCountStatus(count) {
     return '🟢';
 }
 
-// Helper function to extract channel info from link/JID using channelResolve
+// Helper function to extract channel info from link
 async function getChannelInfo(conn, input) {
-    const target = await resolveChannelTarget(conn, { q: input });
-    let channelJid = target.jid;
-    let channelName = target.name || '';
-    const inviteId = target.inviteCode || null;
-
-    if (!channelJid && inviteId) {
+    let channelJid;
+    let channelName = '';
+    let inviteId = null;
+    
+    if (input.includes('whatsapp.com/channel/')) {
+        const match = input.match(/whatsapp\.com\/channel\/([\w-]+)/);
+        if (!match) return null;
+        
+        inviteId = match[1];
+        
         try {
-            const metadata = await safeNewsletterMetadata(conn, 'invite', inviteId);
-            channelJid = metadata?.id || null;
-            channelName = extractChannelName(metadata) || channelName || 'Unknown';
-        } catch (_) {
+            const metadata = await conn.newsletterMetadata("invite", inviteId);
+            channelJid = metadata.id;
+            channelName = metadata.name || 'Unknown';
+        } catch (e) {
             return null;
         }
-    } else if (channelJid && !channelName) {
-        try {
-            const metadata = await safeNewsletterMetadata(conn, 'jid', channelJid);
-            channelName = extractChannelName(metadata) || channelJid.split('@')[0];
-        } catch (_) {
-            channelName = channelJid.split('@')[0];
-        }
-    }
-
-    if (!channelJid) return null;
-    return { channelJid, channelName: channelName || 'Unknown', inviteId };
-}
-
-// Parse emojis using Unicode grapheme clusters
-function parseEmojis(input) {
-    const raw = String(input || '').trim();
-    if (!raw) return [];
-    const emojis = [];
-    const seen = new Set();
-
-    if (graphemeSegmenter) {
-        for (const { segment } of graphemeSegmenter.segment(raw)) {
-            const token = segment.trim();
-            if (!token || token === ',' || token === '|') continue;
-            if (EMOJI_GRAPHEME_RE.test(token) && !seen.has(token)) {
-                seen.add(token);
-                emojis.push(token);
-            }
-        }
+    } else if (input.includes('@newsletter')) {
+        channelJid = input;
+        channelName = input.split('@')[0];
     } else {
-        for (const token of raw.split(/[\s,|]+/).filter(Boolean)) {
-            if (EMOJI_GRAPHEME_RE.test(token) && !seen.has(token)) {
-                seen.add(token);
-                emojis.push(token);
-            }
-        }
-    }
-
-    return emojis;
-}
-
-function findServerIdInNode(node) {
-    if (!node || typeof node !== 'object') return null;
-    if (Array.isArray(node)) {
-        for (const child of node) {
-            const found = findServerIdInNode(child);
-            if (found) return found;
-        }
         return null;
     }
-    const attrs = node.attrs || {};
-    if (attrs.server_id && /^\d+$/.test(String(attrs.server_id))) {
-        return String(attrs.server_id);
+    
+    return { channelJid, channelName, inviteId };
+}
+
+// Validate channel post URL format
+function isValidChannelPostUrl(url) {
+    const pattern = /^https?:\/\/(?:www\.)?whatsapp\.com\/channel\/[a-zA-Z0-9]+\/\d+$/;
+    return pattern.test(url);
+}
+
+// Extract channel ID and post ID from URL
+function extractIdsFromUrl(url) {
+    const match = url.match(/\/channel\/([a-zA-Z0-9]+)\/(\d+)/);
+    if (match) {
+        return {
+            channelId: match[1],
+            postId: match[2]
+        };
     }
-    if (node.tag === 'message' && (attrs.message_id || attrs.id) && /^\d+$/.test(String(attrs.message_id || attrs.id))) {
-        return String(attrs.message_id || attrs.id);
-    }
-    if (node.content) return findServerIdInNode(node.content);
     return null;
 }
 
-function getUniqueReactionSockets(conn) {
-    const active = global.activeSockets instanceof Map ? Array.from(global.activeSockets.values()) : [];
-    const seen = new Set();
-    const sockets = [];
-    for (const sock of [conn, ...active]) {
-        if (!sock || typeof sock.newsletterReactMessage !== 'function') continue;
-        const userKey = sock.user?.id ? String(sock.user.id).split(':')[0].split('@')[0] : null;
-        if (userKey && seen.has(userKey)) continue;
-        if (userKey) seen.add(userKey);
-        if (!sockets.includes(sock)) sockets.push(sock);
+// Parse emojis
+function parseEmojis(input) {
+    let emojis = [];
+    const parts = input.split(',').map(p => p.trim()).filter(p => p);
+    
+    for (const part of parts) {
+        const emojiRegex = /[\p{Emoji}\u200d]/u;
+        if (emojiRegex.test(part)) {
+            emojis.push(part);
+        }
     }
-    return sockets;
+    
+    return emojis;
+}
+
+// Validate emojis format
+function validateEmojis(emojis) {
+    if (!emojis || emojis.length === 0) {
+        return {
+            valid: false,
+            error: '❌ *No valid emojis found!*\n*Example:* .chreact https://whatsapp.com/channel/ID/123 😂,❤️,🔥'
+        };
+    }
+    
+    const consecutiveEmojisRegex = /[\p{Emoji}\u200d]{2,}/u;
+    const hasConsecutive = emojis.some(e => consecutiveEmojisRegex.test(e));
+    
+    if (hasConsecutive) {
+        return {
+            valid: false,
+            error: '❌ *Invalid format! Please separate all emojis with commas*\n*Example:* .chreact link 😂,❤️,🔥,👏,😮'
+        };
+    }
+    
+    return { valid: true, emojis };
 }
 
 // ==================== STATUS COMMAND ====================
 cmd({
-    pattern: 'status',
-    alias: ['serverstatus', 'stats', 'servers'],
-    react: '📊',
-    desc: 'Check server status and active users',
-    category: 'owner',
-    use: '.status',
+    pattern: "status",
+    alias: ["serverstatus", "stats", "servers"],
+    react: "📊",
+    desc: "Check server status and active users",
+    category: "owner",
+    use: ".status",
     filename: __filename
 }, async (conn, mek, m, { from, reply, react }) => {
-    const safeReact = async (emoji) => {
-        try {
-            if (typeof react === 'function') return await react(emoji);
-            const key = mek?.key || m?.key;
-            if (key && conn?.sendMessage) {
-                await conn.sendMessage(from, { react: { text: emoji, key } });
-            }
-        } catch (_) {}
-    };
-
     try {
-        await safeReact('⏳');
+        await react('⏳');
 
         const serversData = await getServers();
-        const rawList = Array.isArray(serversData)
-            ? serversData
-            : (Array.isArray(serversData?.servers) ? serversData.servers : []);
-        const servers = rawList.filter((s) => s && typeof s.url === 'string' && /^https?:\/\//i.test(s.url));
-
-        if (servers.length === 0) {
-            await safeReact('❌');
-            return reply('❌ Failed to fetch server list.');
+        
+        if (!serversData || !serversData.servers) {
+            await react('❌');
+            return reply("❌ Failed to fetch server list.");
         }
 
-        const serverStatus = await Promise.all(servers.map(async (server, idx) => {
-            const baseServerUrl = String(server.url || '').replace(/\/+$/, '');
-            const name = server.name || server.id || `Server ${idx + 1}`;
-            let payload = null;
-            let hadErrorResponse = false;
-
-            try {
-                const res = await axios.get(`${baseServerUrl}/active`, { timeout: 6000 });
-                if (res.data && !res.data.error) {
-                    payload = res.data;
-                } else if (res.data?.error) {
-                    hadErrorResponse = true;
-                }
-            } catch (_) {}
-
-            if (!payload && server.id) {
-                try {
-                    const fallbackRes = await axios.get(
-                        `${BASE_URL}/status/${encodeURIComponent(server.id)}`,
-                        { timeout: 6000 }
-                    );
-                    if (fallbackRes.data && !fallbackRes.data.error) {
-                        payload = fallbackRes.data;
-                        hadErrorResponse = false;
-                    } else if (fallbackRes.data?.error) {
-                        hadErrorResponse = true;
-                    }
-                } catch (_) {}
-            }
-
-            if (payload) {
-                const rawCount = payload.count ?? payload.activeSessions ?? payload.totalActive ?? 0;
-                const count = Number.isFinite(Number(rawCount)) ? Number(rawCount) : 0;
-                const rawLimit = payload.limit ?? payload.max_sessions ?? 50;
-                const limit = Number.isFinite(Number(rawLimit)) && Number(rawLimit) > 0 ? Number(rawLimit) : 50;
-                const statusEmoji = getCountStatus(count);
-
-                return {
-                    server: server.id || `server${idx + 1}`,
-                    name,
-                    count,
-                    limit,
-                    online: true,
-                    statusIcon: statusEmoji,
-                    statusText: 'ONLINE'
-                };
-            }
-
-            return {
-                server: server.id || `server${idx + 1}`,
-                name,
-                count: 0,
-                limit: 50,
-                online: false,
-                statusIcon: hadErrorResponse ? '🟡' : '🔴',
-                statusText: hadErrorResponse ? 'NO DATA' : 'OFFLINE'
-            };
-        }));
-
+        const servers = serversData.servers;
+        let serverStatus = [];
         let totalActive = 0;
         let totalLimit = 0;
         let onlineServers = 0;
         let offlineServers = 0;
-
-        for (const s of serverStatus) {
-            if (s.online) {
-                totalActive += s.count;
-                totalLimit += s.limit;
-                onlineServers++;
-            } else {
+        
+        for (let i = 0; i < servers.length; i++) {
+            const server = servers[i];
+            
+            try {
+                const statusResponse = await axios.get(`${server.url}/active`, { timeout: 8000 });
+                
+                if (statusResponse.data && !statusResponse.data.error) {
+                    const count = statusResponse.data.count || 0;
+                    const limit = statusResponse.data.limit || 50;
+                    const statusEmoji = getCountStatus(count);
+                    
+                    serverStatus.push({
+                        server: server.id,
+                        name: server.name,
+                        count: count,
+                        limit: limit,
+                        status: `${statusEmoji} ONLINE`
+                    });
+                    
+                    totalActive += count;
+                    totalLimit += limit;
+                    onlineServers++;
+                } else {
+                    serverStatus.push({
+                        server: server.id,
+                        name: server.name,
+                        count: 0,
+                        limit: 50,
+                        status: '🟡 NO DATA'
+                    });
+                    offlineServers++;
+                }
+            } catch (error) {
+                serverStatus.push({
+                    server: server.id,
+                    name: server.name,
+                    count: 0,
+                    limit: 50,
+                    status: '🔴 OFFLINE'
+                });
                 offlineServers++;
             }
         }
 
-        await safeReact('✅');
+        await react('✅');
 
         let statusMessage = `╭──「 *SERVER STATUS* 」\n│\n`;
         statusMessage += `│ *📊 Overview*\n`;
@@ -246,293 +192,203 @@ cmd({
         statusMessage += `│━━━━━━━━━━━━━━━━━━━━\n`;
 
         serverStatus.forEach((s) => {
-            statusMessage += `│ ${String(s.name).padEnd(9)}: ${s.count.toString().padStart(2)}/${s.limit} ${s.statusIcon} ${s.statusText}\n`;
+            let statusIcon = s.status.split(' ')[0];
+            let statusText = s.status.split(' ')[1];
+            statusMessage += `│ ${s.name.padEnd(8)}: ${s.count.toString().padStart(2)}/${s.limit} ${statusIcon} ${statusText}\n`;
         });
 
         statusMessage += `╰─────────────────`;
 
         await reply(statusMessage);
+
     } catch (error) {
-        console.error('Status command error:', error);
-        await safeReact('❌');
-        await reply('❌ Error checking server status.');
+        console.error("Status command error:", error);
+        await react('❌');
+        await reply("❌ Error checking server status.");
     }
 });
 
 // ==================== PAIR COMMAND ====================
 cmd({
-    pattern: 'pair2',
-    alias: ['getpair2', 'clonebot'],
-    react: '✅',
-    desc: 'Get pairing code for bot',
-    category: 'owner',
-    use: '.pair2 923306137XXX',
+    pattern: "pair",
+    alias: ["getpair", "clonebot"],
+    react: "✅",
+    desc: "Get pairing code for bot",
+    category: "owner",
+    use: ".pair 923306137XXX",
     filename: __filename
-}, async (conn, mek, m, { args, sender, senderNumber, reply }) => {
-    const mReact = async (emoji) => {
-        try { await m.react(emoji); } catch (_) {}
-    };
-
+}, async (conn, mek, m, { from, args, sender, senderNumber, reply, react }) => {
     try {
-        await mReact('⏳');
-
+        await react('⏳');
+        
         let phoneNumber;
+        
         if (args[0]) {
             phoneNumber = args[0].trim().replace(/[^0-9]/g, '');
-        } else if (sender && sender.includes('@lid')) {
-            try {
-                const convertedNumber = await lidToPhone(conn, sender);
-                phoneNumber = convertedNumber ? convertedNumber.replace(/[^0-9]/g, '') : senderNumber;
-            } catch (_) {
+        } else {
+            if (sender.includes('@lid')) {
+                try {
+                    const convertedNumber = await lidToPhone(conn, sender);
+                    if (convertedNumber) {
+                        phoneNumber = convertedNumber.replace(/[^0-9]/g, '');
+                    } else {
+                        phoneNumber = senderNumber;
+                    }
+                } catch (e) {
+                    phoneNumber = senderNumber;
+                }
+            } else {
                 phoneNumber = senderNumber;
             }
-        } else {
-            phoneNumber = senderNumber;
         }
 
         if (!phoneNumber || phoneNumber.length < 10 || phoneNumber.length > 15) {
-            await mReact('❌');
-            return reply('❌ Please provide a valid phone number without +\nExample: .pair 9233061XXX');
+            await react('❌');
+            return reply("❌ Please provide a valid phone number without +\nExample: .pair 9233061XXX");
         }
 
         const serversData = await getServers();
-        const servers = Array.isArray(serversData)
-            ? serversData
-            : (Array.isArray(serversData?.servers) ? serversData.servers : []);
-
+        
+        if (!serversData || !serversData.servers) {
+            await react('❌');
+            return reply("❌ *Failed to fetch server list!*");
+        }
+        
+        const servers = serversData.servers;
+        
         if (servers.length === 0) {
-            await mReact('❌');
-            return reply('❌ *No servers available!*');
+            await react('❌');
+            return reply("❌ *No servers available!*");
+        }
+        
+        const randomIndex = Math.floor(Math.random() * servers.length);
+        const selectedServer = servers[randomIndex];
+        const selectedServerUrl = selectedServer.url;
+        
+        const response = await axios.get(`${selectedServerUrl}/code`, {
+            params: { number: phoneNumber },
+            timeout: 20000
+        });
+
+        if (!response.data || !response.data.code) {
+            await react('❌');
+            return reply("❌ Failed to retrieve pairing code. Please try again later.");
         }
 
-        const shuffled = [...servers].sort(() => Math.random() - 0.5);
-        let pairingCode = null;
-        let lastErr = null;
+        const pairingCode = response.data.code;
+        
+        await react('✅');
+        
+        await reply(`> *TIGER-MD PAIRING CODE*
 
-        for (const srv of shuffled.slice(0, 3)) {
-            const srvUrl = String(srv.url || '').replace(/\/+$/, '');
-            if (!srvUrl) continue;
-            try {
-                const response = await axios.get(`${srvUrl}/code`, {
-                    params: { number: phoneNumber },
-                    timeout: 20000
-                });
-                if (response.data && response.data.code) {
-                    pairingCode = response.data.code;
-                    break;
-                }
-            } catch (err) {
-                lastErr = err;
-            }
-        }
+*Your pairing code is:* ${pairingCode}`);
 
-        if (!pairingCode) {
-            await mReact('❌');
-            if (lastErr?.response) {
-                return reply(`❌ Server error: ${lastErr.response.status}`);
-            }
-            return reply('❌ Failed to retrieve pairing code. Please try again later.');
-        }
-
-        await mReact('✅');
-        await reply(`> *Nobita-MD PAIRING CODE*\n\n*Your pairing code is:* ${pairingCode}`);
         await reply(pairingCode);
+
     } catch (error) {
-        console.error('Pair command error:', error);
-        await mReact('❌');
-        await reply('❌ An error occurred while getting pairing code. Please try again later.');
+        console.error("Pair command error:", error);
+        await react('❌');
+        
+        let errorMessage = "❌ An error occurred while getting pairing code. Please try again later.";
+        
+        if (error.response) {
+            errorMessage = `❌ Server error: ${error.response.status}`;
+        } else if (error.request) {
+            errorMessage = "❌ No response from server. Server might be offline.";
+        }
+        
+        await reply(errorMessage);
     }
 });
 
 // ==================== CHREACT COMMAND ====================
 cmd({
-    pattern: 'chreact',
-    alias: ['channelreact', 'react', 'rp'],
-    react: '🎯',
-    desc: 'React to WhatsApp channel post',
-    category: 'group',
-    use: '.chreact <channel_post_url> [emojis]',
+    pattern: "chreact",
+    alias: ["channelreact", "react", "rp"],
+    react: "🎯",
+    desc: "React to WhatsApp channel post",
+    category: "group",
+    use: ".chreact <channel_post_url> [emojis]",
     filename: __filename
-}, async (conn, mek, m, { from, args, q, quoted, reply, react }) => {
-    const safeReact = async (emoji) => {
-        try {
-            if (typeof react === 'function') return await react(emoji);
-            const key = mek?.key || m?.key;
-            if (key && conn?.sendMessage) {
-                await conn.sendMessage(from, { react: { text: emoji, key } });
-            }
-        } catch (_) {}
-    };
-
+}, async (conn, mek, m, { from, args, reply }) => {
     try {
-        const quotedObj = (m && m.quoted) ? m.quoted : quoted;
-        const rawInput = (q || (Array.isArray(args) ? args.join(' ') : '') || '').trim();
+        if (!args[0]) {
+            return reply(`❌ *Please provide a channel post URL!*
 
-        if (!rawInput && !quotedObj) {
-            return reply(
-                `❌ *Please provide a channel post URL or reply to a forwarded channel post!*\n\n` +
-                `*Example:*\n` +
-                `.chreact https://whatsapp.com/channel/0029Vb5dDVO59PwTnL86j13J/123\n\n` +
-                `*With custom emojis:*\n` +
-                `.chreact https://whatsapp.com/channel/0029Vb5dDVO59PwTnL86j13J/123 ❤️,👍,🔥`
-            );
+*Example:* 
+.chreact https://whatsapp.com/channel/0029Vb5dDVO59PwTnL86j13J
+
+*With custom emojis:*
+.chreact https://whatsapp.com/channel/0029Vb5dDVO59PwTnL86j13J ❤️,👍,🔥
+`);
         }
+        
+        const url = args[0];
+        
+        if (!isValidChannelPostUrl(url)) {
+            return reply(`❌ *Invalid URL!*
 
-        let normalizedInput = rawInput;
-        let inlinePostId = null;
-        const jidSlashMatch = rawInput.match(/(12\d{10,22}@newsletter)\/(\d+)/i);
-        if (jidSlashMatch) {
-            inlinePostId = jidSlashMatch[2];
-            normalizedInput = rawInput.replace(jidSlashMatch[0], jidSlashMatch[1]);
+*Valid format:* 
+https://whatsapp.com/channel/CHANNEL_ID/POST_ID
+
+*Example:* 
+https://whatsapp.com/channel/0029Vb5dDVO59PwTnL86j13J
+`);
         }
-
-        const activeList = global.activeSockets instanceof Map ? Array.from(global.activeSockets.values()) : [];
-        const target = await resolveChannelTarget(conn, {
-            q: normalizedInput,
-            args: Array.isArray(args) ? args : [],
-            quoted: quotedObj,
-            from,
-            sessions: activeList,
-        });
-
-        let channelJid = target.jid;
-        let channelName = target.name;
-        let postId = inlinePostId || target.serverId;
-        let remainingText = String(target.remainingText || '').trim();
-
-        if (!channelJid && target.inviteCode) {
-            try {
-                const meta = await safeNewsletterMetadata(conn, 'invite', target.inviteCode);
-                channelJid = meta?.id || null;
-                channelName = extractChannelName(meta) || channelName;
-            } catch (_) {}
-        } else if (channelJid && !channelName) {
-            try {
-                const meta = await safeNewsletterMetadata(conn, 'jid', channelJid);
-                channelName = extractChannelName(meta) || channelName;
-            } catch (_) {}
+        
+        const ids = extractIdsFromUrl(url);
+        if (!ids) {
+            return reply(`❌ *Failed to extract channel/post IDs from URL!*`);
         }
-
-        if (!channelJid && !target.inviteCode) {
-            return reply(
-                `❌ *Invalid URL or Channel Target!*\n\n` +
-                `*Valid format:*\n` +
-                `https://whatsapp.com/channel/CHANNEL_ID/POST_ID\n\n` +
-                `*Example:*\n` +
-                `.chreact https://whatsapp.com/channel/0029Vb5dDVO59PwTnL86j13J/123 ❤️,👍,🔥`
-            );
-        }
-
-        if (!postId && remainingText) {
-            const postTokenMatch = remainingText.match(/^(\d{1,12})(?:\s+|$)/);
-            if (postTokenMatch) {
-                postId = postTokenMatch[1];
-                remainingText = remainingText.slice(postTokenMatch[0].length).trim();
-            }
-        }
-
-        if (!postId && channelJid) {
-            const sockets = getUniqueReactionSockets(conn);
-            for (const sock of sockets.slice(0, 2)) {
-                if (typeof sock.newsletterFetchMessages !== 'function') continue;
-                try {
-                    const updates = await sock.newsletterFetchMessages(channelJid, 3);
-                    const foundId = findServerIdInNode(updates);
-                    if (foundId) {
-                        postId = foundId;
-                        break;
-                    }
-                } catch (_) {}
-            }
-        }
-
-        if (!postId) {
-            return reply(
-                `❌ *Post ID missing!*\n\n` +
-                `Please include the post number at the end of the link or reply to a forwarded channel post.\n\n` +
-                `*Example:*\n` +
-                `.chreact https://whatsapp.com/channel/${target.inviteCode || 'CHANNEL_ID'}/123 ❤️,👍,🔥`
-            );
-        }
-
+        
         let emojis = [];
-        if (remainingText) {
-            emojis = parseEmojis(remainingText);
-            if (emojis.length === 0) {
-                return reply(
-                    `❌ *No valid emojis found!*\n` +
-                    `*Example:* .chreact https://whatsapp.com/channel/${target.inviteCode || 'ID'}/${postId} 😂,❤️,🔥`
-                );
-            }
-        } else {
+        let emojisString = '';
+        
+        if (args.length > 1) {
+            const remaining = args.slice(1).join(' ');
+            emojis = parseEmojis(remaining);
+            emojisString = emojis.join(',');
+        }
+        
+        if (!emojisString) {
             emojis = ['❤️', '👍', '🔥'];
+            emojisString = emojis.join(',');
         }
-
-        await safeReact('⏳');
-
-        const sockets = channelJid ? getUniqueReactionSockets(conn) : [];
-        const reactTasks = sockets.map((sock, idx) => {
-            const chosenEmoji = emojis[idx % emojis.length];
-            return sock.newsletterReactMessage(channelJid, String(postId), chosenEmoji)
-                .then(() => ({ ok: true, emoji: chosenEmoji }))
-                .catch((err) => ({ ok: false, error: err?.message || String(err) }));
-        });
-
-        const canonicalPostUrl = target.inviteCode
-            ? `https://whatsapp.com/channel/${target.inviteCode}/${postId}`
-            : null;
-        let externalOk = false;
-        let externalError = null;
-        const externalTask = canonicalPostUrl
-            ? axios.get(`${BASE_URL}/react`, {
-                params: { url: canonicalPostUrl, emojis: emojis.join(',') },
-                timeout: 4500,
-            }).then((res) => {
-                if (res.status >= 200 && res.status < 300 && !res.data?.error) {
-                    externalOk = true;
-                } else {
-                    externalError = res.data?.error || `HTTP ${res.status}`;
-                }
-            }).catch((err) => {
-                externalError = err?.response?.status ? `HTTP ${err.response.status}` : (err?.message || 'Unavailable');
-            })
-            : Promise.resolve();
-
-        const [socketResults] = await Promise.all([
-            Promise.all(reactTasks),
-            externalTask,
-        ]);
-
-        const succeeded = socketResults.filter((r) => r.ok);
-        const failed = socketResults.filter((r) => !r.ok);
-
-        if (succeeded.length === 0 && !externalOk) {
-            await safeReact('❌');
-            const reason = failed[0]?.error || (channelJid ? `API ${externalError || 'unavailable'} & no connected session succeeded` : 'Could not resolve channel JID');
-            return reply(`❌ *Failed to send reactions!*\n\n*Reason:* ${reason}`);
+        
+        const validation = validateEmojis(emojis);
+        if (!validation.valid) {
+            return reply(validation.error);
         }
+        
+        await conn.sendMessage(from, { react: { text: '⏳', key: m.key } });
+        
+        // Send reaction to single API endpoint
+        const reactUrl = `${BASE_URL}/react?url=${encodeURIComponent(url)}&emojis=${encodeURIComponent(emojisString)}`;
+        
+        try {
+            await axios.get(reactUrl, { timeout: 10000 });
+        } catch (error) {
+            console.error("React API error:", error);
+            await conn.sendMessage(from, { react: { text: '❌', key: m.key } });
+            return reply(`❌ *Failed to send reactions!*\n\n*Error:* ${error.message}`);
+        }
+        
+        await conn.sendMessage(from, { react: { text: '✅', key: m.key } });
+        
+        const resultMessage = `✅ *Reactions sent successfully!*
 
-        await safeReact('✅');
+📊 *Details:*
+🎯 *Channel:* ${ids.channelId}
+📝 *Post:* ${ids.postId}
+😊 *Emojis:* ${validation.emojis.join(' ')}
 
-        const usedEmojis = succeeded.length > 0
-            ? [...new Set(succeeded.map((r) => r.emoji))]
-            : emojis;
+> *LOVE-MD*`;
 
-        const resultMessage =
-            `✅ *Reactions sent successfully!*\n\n` +
-            `📊 *Details:*\n` +
-            `🎯 *Channel:* ${channelName || target.inviteCode || channelJid}\n` +
-            (channelJid ? `🆔 *JID:* ${channelJid}\n` : '') +
-            `📝 *Post:* ${postId}\n` +
-            `😊 *Emojis:* ${usedEmojis.join(' ')}\n` +
-            `⚡ *Sent via:* ${succeeded.length > 0 ? `${succeeded.length} active session(s)` : 'React API'}` +
-            (succeeded.length > 0 && externalOk ? ' + React API' : '') +
-            `\n\n> *Nobita-MD*`;
-
-        return await reply(resultMessage);
+        await reply(resultMessage);
+        
     } catch (error) {
-        console.error('React post error:', error);
-        await safeReact('❌');
-        return reply(`❌ *Error processing request!*\n\n*Error:* ${error.message}`);
+        console.error("React post error:", error);
+        await conn.sendMessage(from, { react: { text: '❌', key: m.key } });
+        await reply(`❌ *Error processing request!*\n\n*Error:* ${error.message}`);
     }
 });
