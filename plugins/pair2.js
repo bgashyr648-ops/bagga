@@ -3,97 +3,115 @@ const axios = require('axios');
 const { lidToPhone } = require('../lib/functions');
 
 const SERVERS_URL = 'https://husnainxmd.vercel.app/api/servers';
+const DIRECTORY_TIMEOUT_MS = 10000;
+// HT50 waits up to 25 seconds for the code, plus socket setup time.
+const PAIRING_TIMEOUT_MS = 35000;
+const MAX_ATTEMPTS = 3;
 
-async function getServers() {
-    const response = await axios.get(SERVERS_URL, { timeout: 10000 });
-    return response.data;
+async function requestCode(phoneNumber) {
+    let servers;
+    try {
+        const { data } = await axios.get(SERVERS_URL, { timeout: DIRECTORY_TIMEOUT_MS });
+        servers = Array.isArray(data) ? data : data?.servers;
+    } catch {
+        return { error: 'Pairing server list is unavailable. Please try again shortly.' };
+    }
+
+    const endpoints = new Set();
+    for (const server of Array.isArray(servers) ? servers : []) {
+        if (typeof server?.url !== 'string') continue;
+        try {
+            const url = new URL(server.url.trim());
+            if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) continue;
+            endpoints.add(`${url.href.replace(/\/+$/, '')}/code`);
+        } catch {
+            // Ignore invalid entries from the server directory.
+        }
+    }
+    if (!endpoints.size) return { error: 'No pairing servers are available.' };
+
+    const shuffled = [...endpoints];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+
+    let timedOut = false;
+    let atCapacity = false;
+    for (const endpoint of shuffled.slice(0, MAX_ATTEMPTS)) {
+        try {
+            const { data } = await axios.get(endpoint, {
+                params: { number: phoneNumber },
+                timeout: PAIRING_TIMEOUT_MS
+            });
+            if (data?.status === 'already_connected') return { alreadyConnected: true };
+            if (typeof data?.code === 'string' && data.code.trim()) return { code: data.code.trim() };
+        } catch (error) {
+            if (error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT') timedOut = true;
+            if (error?.response?.status === 429) atCapacity = true;
+        }
+    }
+    if (timedOut) return { error: 'Pairing timed out. Please wait a moment before trying again.' };
+    if (atCapacity) return { error: 'Pairing servers are busy. Please try again shortly.' };
+    return { error: 'No pairing server returned a code. Please try again later.' };
 }
 
-// Both command names use this one handler.
-cmd({
-    pattern: 'pair',
-    alias: ['pair2', 'getpair2', 'clonebot'],
-    desc: 'Get pairing code for bot',
-    category: 'owner',
-    use: '.pair 923306137XXX',
-    filename: __filename
-}, async (conn, mek, m, { from, args, sender, senderNumber, reply }) => {
-    const sendReact = async (emoji) => {
-        try {
-            const key = mek?.key || m?.key;
-            if (key && conn?.sendMessage) {
-                await conn.sendMessage(from, { react: { text: emoji, key } });
-            }
-        } catch (_) {}
+async function handlePairing(conn, mek, m, { from, isGroup, args, sender, senderNumber, command }) {
+    const key = mek?.key || m?.key;
+    const reply = (text) => mek?.key
+        ? conn.sendMessage(from, { text }, { quoted: mek })
+        : conn.sendMessage(from, { text });
+    const react = async (emoji) => {
+        if (!key) return;
+        try { await conn.sendMessage(from, { react: { text: emoji, key } }); } catch {}
     };
 
-    try {
-        await sendReact('⏳');
-
-        let phoneNumber;
-        if (args && args[0]) {
-            phoneNumber = args[0].trim().replace(/[^0-9]/g, '');
-        } else if (sender && sender.includes('@lid')) {
-            try {
-                const converted = await lidToPhone(conn, sender);
-                phoneNumber = converted ? String(converted).replace(/[^0-9]/g, '') : senderNumber;
-            } catch (_) {
-                phoneNumber = senderNumber;
-            }
+    let text;
+    let reaction;
+    if (isGroup || from?.endsWith('@g.us')) {
+        text = '🔒 Use this command in a private chat to keep your pairing code private.';
+    } else {
+        let number = args?.[0] ?? senderNumber;
+        if (args?.[0] == null && sender?.includes('@lid')) {
+            // The board may pass the raw LID as senderNumber if lookup failed.
+            if (String(number ?? '').replace(/\D/g, '') === sender.split('@')[0].replace(/\D/g, '')) number = '';
+            try { number = (await lidToPhone(conn, sender)) || number; } catch {}
+        }
+        const phoneNumber = String(number ?? '').replace(/\D/g, '');
+        if (phoneNumber.length < 10 || phoneNumber.length > 15) {
+            text = `❌ Enter a valid number with country code. Usage: .${command === 'pair2' ? 'pair2' : 'pair'} <number>`;
+            reaction = '❌';
         } else {
-            phoneNumber = senderNumber;
-        }
-
-        if (!phoneNumber || phoneNumber.length < 10 || phoneNumber.length > 15) {
-            await sendReact('❌');
-            return await reply('❌ Please provide a valid phone number without +\nExample: .pair 9233061XXX');
-        }
-
-        const serversData = await getServers();
-        const servers = Array.isArray(serversData)
-            ? serversData
-            : (Array.isArray(serversData?.servers) ? serversData.servers : []);
-
-        if (servers.length === 0) {
-            await sendReact('❌');
-            return await reply('❌ *No servers available!*');
-        }
-
-        const shuffled = [...servers].sort(() => Math.random() - 0.5);
-        let pairingCode = null;
-        let lastErr = null;
-
-        for (const srv of shuffled.slice(0, 3)) {
-            const srvUrl = String(srv.url || '').replace(/\/+$/, '');
-            if (!srvUrl) continue;
-            try {
-                const response = await axios.get(`${srvUrl}/code`, {
-                    params: { number: phoneNumber },
-                    timeout: 20000
-                });
-                if (response.data && response.data.code) {
-                    pairingCode = response.data.code;
-                    break;
-                }
-            } catch (err) {
-                lastErr = err;
+            await react('⏳');
+            const result = await requestCode(phoneNumber);
+            if (result.code) {
+                text = `*Nobita-MD Pairing Code*\n\n${result.code}`;
+                reaction = '✅';
+            } else if (result.alreadyConnected) {
+                text = 'ℹ️ This number is already connected. No new pairing code is needed.';
+            } else {
+                text = `❌ ${result.error}`;
+                reaction = '❌';
             }
         }
-
-        if (!pairingCode) {
-            await sendReact('❌');
-            if (lastErr?.response) {
-                return await reply(`❌ Server error: ${lastErr.response.status}`);
-            }
-            return await reply('❌ Failed to retrieve pairing code. Please try again later.');
-        }
-
-        await sendReact('✅');
-        await reply(`> *Nobita-MD PAIRING CODE*\n\n*Your pairing code is:* ${pairingCode}`);
-        await reply(String(pairingCode));
-    } catch (error) {
-        console.error('Pair command error:', error);
-        await sendReact('❌');
-        await reply(`❌ Pair error: ${error?.message || error}`);
     }
-});
+
+    // Send through the existing Baileys socket, not HT50's reply helper.
+    // Await works even if the active socket wrapper returns undefined.
+    try {
+        const sent = await reply(text);
+        if (sent == null) {
+            console.warn('[pairing] Socket returned no delivery confirmation.');
+            return;
+        }
+    } catch (error) {
+        console.error('[pairing] Could not send WhatsApp reply:', error?.name || 'Error');
+        await react('❌');
+        return;
+    }
+    if (reaction) await react(reaction);
+}
+
+const options = { desc: 'Get a pairing code for the bot', category: 'owner', filename: __filename };
+cmd({ ...options, pattern: 'pair', use: '.pair <number>' }, handlePairing);
+cmd({ ...options, pattern: 'pair2', alias: ['getpair2', 'clonebot'], use: '.pair2 <number>' }, handlePairing);
