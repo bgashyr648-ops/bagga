@@ -261,12 +261,12 @@ cmd({
 
 // ==================== PAIR COMMAND ====================
 cmd({
-    pattern: 'pair',
-    alias: ['getpair', 'clonebot'],
+    pattern: 'pair2',
+    alias: ['getpair2', 'clonebot'],
     react: '✅',
     desc: 'Get pairing code for bot',
     category: 'owner',
-    use: '.pair 923306137XXX',
+    use: '.pair2 923306137XXX',
     filename: __filename
 }, async (conn, mek, m, { args, sender, senderNumber, reply }) => {
     const mReact = async (emoji) => {
