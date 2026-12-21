@@ -56,6 +56,54 @@ async function requestCode(phoneNumber) {
     return { error: 'No pairing server returned a code. Please try again later.' };
 }
 
+async function resolveGroupSenderNumber(conn, sender) {
+    const direct = /^(\d{10,15})(?::\d+)?@(?:s\.whatsapp\.net|c\.us)$/.exec(sender || '');
+    if (direct) return direct[1];
+
+    const lid = /^(\d+)(?::\d+)?@lid$/.exec(sender || '');
+    if (!lid) return '';
+    try {
+        const mapped = await lidToPhone(conn, sender);
+        const phone = /^(\d{10,15})(?::\d+)?(?:@s\.whatsapp\.net|@c\.us)?$/.exec(mapped || '');
+        // HT50's helper can return the LID itself when mapping is unavailable.
+        return phone && phone[1] !== lid[1] ? phone[1] : '';
+    } catch {
+        return '';
+    }
+}
+
+async function handleGroupPairing(conn, from, sender, argument, react) {
+    let groupNotice;
+    try {
+        const ownNumber = await resolveGroupSenderNumber(conn, sender);
+        const requestedNumber = argument == null ? ownNumber : String(argument).replace(/\D/g, '');
+        if (!ownNumber) {
+            groupNotice = '🔒 I could not verify your number in this group. Please message me privately to pair.';
+        } else if (requestedNumber !== ownNumber) {
+            groupNotice = '🔒 In groups, you can only request a code for your own number. Run the command without a number to use yours.';
+        } else {
+            await react('⏳');
+            const result = await requestCode(ownNumber);
+            const text = describePairingResult(result).text;
+            // Never quote the group message or send pairing data to the group.
+            const sent = await conn.sendMessage(`${ownNumber}@s.whatsapp.net`, { text });
+            groupNotice = sent == null
+                ? 'Check your private chat for the pairing result. If it did not arrive, message me privately.'
+                : '🔒 Pairing result sent to your private chat.';
+        }
+    } catch (error) {
+        console.error('[pairing] Group request could not complete:', error?.name || 'Error');
+        groupNotice = 'I could not send the pairing result privately. Please message me in a private chat.';
+    }
+    try { await conn.sendMessage(from, { text: groupNotice }); } catch {}
+}
+
+function describePairingResult(result) {
+    if (result.code) return { text: `*Nobita-MD Pairing Code*\n\n${result.code}`, reaction: '✅' };
+    if (result.alreadyConnected) return { text: 'ℹ️ This number is already connected. No new pairing code is needed.' };
+    return { text: `❌ ${result.error}`, reaction: '❌' };
+}
+
 async function handlePairing(conn, mek, m, { from, isGroup, args, sender, senderNumber, command }) {
     const key = mek?.key || m?.key;
     const reply = (text) => mek?.key
@@ -66,34 +114,25 @@ async function handlePairing(conn, mek, m, { from, isGroup, args, sender, sender
         try { await conn.sendMessage(from, { react: { text: emoji, key } }); } catch {}
     };
 
+    if (isGroup || from?.endsWith('@g.us')) {
+        return handleGroupPairing(conn, from, sender, args?.[0], react);
+    }
+
     let text;
     let reaction;
-    if (isGroup || from?.endsWith('@g.us')) {
-        text = '🔒 Use this command in a private chat to keep your pairing code private.';
+    let number = args?.[0] ?? senderNumber;
+    if (args?.[0] == null && sender?.includes('@lid')) {
+        // The board may pass the raw LID as senderNumber if lookup failed.
+        if (String(number ?? '').replace(/\D/g, '') === sender.split('@')[0].replace(/\D/g, '')) number = '';
+        try { number = (await lidToPhone(conn, sender)) || number; } catch {}
+    }
+    const phoneNumber = String(number ?? '').replace(/\D/g, '');
+    if (phoneNumber.length < 10 || phoneNumber.length > 15) {
+        text = `❌ Enter a valid number with country code. Usage: .${command === 'pair2' ? 'pair2' : 'pair'} <number>`;
+        reaction = '❌';
     } else {
-        let number = args?.[0] ?? senderNumber;
-        if (args?.[0] == null && sender?.includes('@lid')) {
-            // The board may pass the raw LID as senderNumber if lookup failed.
-            if (String(number ?? '').replace(/\D/g, '') === sender.split('@')[0].replace(/\D/g, '')) number = '';
-            try { number = (await lidToPhone(conn, sender)) || number; } catch {}
-        }
-        const phoneNumber = String(number ?? '').replace(/\D/g, '');
-        if (phoneNumber.length < 10 || phoneNumber.length > 15) {
-            text = `❌ Enter a valid number with country code. Usage: .${command === 'pair2' ? 'pair2' : 'pair'} <number>`;
-            reaction = '❌';
-        } else {
-            await react('⏳');
-            const result = await requestCode(phoneNumber);
-            if (result.code) {
-                text = `*Nobita-MD Pairing Code*\n\n${result.code}`;
-                reaction = '✅';
-            } else if (result.alreadyConnected) {
-                text = 'ℹ️ This number is already connected. No new pairing code is needed.';
-            } else {
-                text = `❌ ${result.error}`;
-                reaction = '❌';
-            }
-        }
+        await react('⏳');
+        ({ text, reaction } = describePairingResult(await requestCode(phoneNumber)));
     }
 
     // Send through the existing Baileys socket, not HT50's reply helper.
