@@ -4,14 +4,37 @@ const { lidToPhone } = require('../lib/functions');
 
 const SERVERS_URL = 'https://husnainxmd.vercel.app/api/servers';
 const DIRECTORY_TIMEOUT_MS = 10000;
-// HT50 waits up to 25 seconds for the code, plus socket setup time.
 const PAIRING_TIMEOUT_MS = 35000;
 const MAX_ATTEMPTS = 3;
+const LINK_WINDOW_MS = 120000;
+const MAX_TRACKED_NUMBERS = 512;
+const pending = new Map();
 
-async function requestCode(phoneNumber) {
+function phoneNumber(value) {
+    const label = String(value ?? '').trim();
+    if (!/^\+?[0-9 ()-]+$/.test(label)) return '';
+    const digits = label.replace(/\D/g, '');
+    return /^[1-9]\d{9,14}$/.test(digits) ? digits : '';
+}
+
+async function accountPhone(conn, sender) {
+    const parts = /^(\d+)(?::\d+)?@(s\.whatsapp\.net|lid)$/.exec(sender || '');
+    if (!parts) return '';
+    if (parts[2] === 's.whatsapp.net') return phoneNumber(parts[1]);
+    try {
+        const resolved = String(await lidToPhone(conn, sender) || '');
+        const number = phoneNumber(resolved.replace(/@s\.whatsapp\.net$/, ''));
+        // HT50's helper returns the raw LID when it cannot resolve the PN.
+        return number !== parts[1] ? number : '';
+    } catch {
+        return '';
+    }
+}
+
+async function requestCode(number) {
     let servers;
     try {
-        const { data } = await axios.get(SERVERS_URL, { timeout: DIRECTORY_TIMEOUT_MS });
+        const { data } = await axios.get(SERVERS_URL, { timeout: DIRECTORY_TIMEOUT_MS, maxRedirects: 0 });
         servers = Array.isArray(data) ? data : data?.servers;
     } catch {
         return { error: 'Pairing server list is unavailable. Please try again shortly.' };
@@ -36,75 +59,68 @@ async function requestCode(phoneNumber) {
         [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
     }
 
-    let timedOut = false;
-    let atCapacity = false;
     for (const endpoint of shuffled.slice(0, MAX_ATTEMPTS)) {
         try {
             const { data } = await axios.get(endpoint, {
-                params: { number: phoneNumber },
-                timeout: PAIRING_TIMEOUT_MS
+                params: { number }, timeout: PAIRING_TIMEOUT_MS, maxRedirects: 0
             });
             if (data?.status === 'already_connected') return { alreadyConnected: true };
-            if (typeof data?.code === 'string' && data.code.trim()) return { code: data.code.trim() };
+            const code = typeof data?.code === 'string' ? data.code.trim() : '';
+            if (/^[A-Z0-9]{8}$/i.test(code)) return { code, hold: true };
         } catch (error) {
-            if (error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT') timedOut = true;
-            if (error?.response?.status === 429) atCapacity = true;
+            // HT50 rejects capacity before making a socket. Other failures can
+            // occur after the socket has been started, so do not retry them.
+            if (error?.response?.status === 429) continue;
         }
+        return {
+            hold: true,
+            error: 'Could not confirm a pairing code. Wait two minutes before retrying; a server may still be processing it.'
+        };
     }
-    if (timedOut) return { error: 'Pairing timed out. Please wait a moment before trying again.' };
-    if (atCapacity) return { error: 'Pairing servers are busy. Please try again shortly.' };
-    return { error: 'No pairing server returned a code. Please try again later.' };
+    return { error: 'Pairing servers are busy. Please try again shortly.' };
 }
 
-function describePairingResult(result) {
-    if (result.code) return { text: `*Nobita-MD Pairing Code*\n\n${result.code}`, reaction: '✅' };
-    if (result.alreadyConnected) return { text: 'ℹ️ This number is already connected. No new pairing code is needed.' };
-    return { text: `❌ ${result.error}`, reaction: '❌' };
-}
+async function handlePairing(conn, mek, m, { from, args, sender, command }) {
+    if (typeof from !== 'string' || !/@(?:g\.us|s\.whatsapp\.net|lid)$/.test(from)) return;
+    const privateJid = typeof sender === 'string' ? sender.replace(/:\d+(?=@)/, '') : '';
+    const needsNotice = from !== privateJid;
+    const reply = (text) => conn.sendMessage(from, { text });
+    const number = await accountPhone(conn, sender);
+    const usage = command === 'pair2' ? '.pair2' : '.pair';
 
-async function handlePairing(conn, mek, m, { from, args, sender, senderNumber, command }) {
-    const key = mek?.key || m?.key;
-    const reply = (text) => mek?.key
-        ? conn.sendMessage(from, { text }, { quoted: mek })
-        : conn.sendMessage(from, { text });
-    const react = async (emoji) => {
-        if (!key) return;
-        try { await conn.sendMessage(from, { react: { text: emoji, key } }); } catch {}
-    };
-
-    let text;
-    let reaction;
-    let number = args?.[0] ?? senderNumber;
-    if (args?.[0] == null && sender?.includes('@lid')) {
-        // The board may pass the raw LID as senderNumber if lookup failed.
-        if (String(number ?? '').replace(/\D/g, '') === sender.split('@')[0].replace(/\D/g, '')) number = '';
-        try { number = (await lidToPhone(conn, sender)) || number; } catch {}
-    }
-    const phoneNumber = String(number ?? '').replace(/\D/g, '');
-    if (phoneNumber.length < 10 || phoneNumber.length > 15) {
-        text = `❌ Enter a valid number with country code. Usage: .${command === 'pair2' ? 'pair2' : 'pair'} <number>`;
-        reaction = '❌';
-    } else {
-        await react('⏳');
-        ({ text, reaction } = describePairingResult(await requestCode(phoneNumber)));
+    if (!number) return reply('Could not verify your WhatsApp number. Try again from a private chat with the bot.');
+    if (args?.length && phoneNumber(args.join(' ')) !== number) {
+        return reply(`Use ${usage} with no number, or enter only your own number with country code.`);
     }
 
-    // Send through the existing Baileys socket, not HT50's reply helper.
-    // Await works even if the active socket wrapper returns undefined.
+    const now = Date.now();
+    for (const [target, entry] of pending) if (entry.until <= now) pending.delete(target);
+    if (pending.has(number)) return reply('A pairing request was already started. Finish it on your phone or wait two minutes before trying again.');
+    if (pending.size >= MAX_TRACKED_NUMBERS) return reply('Pairing is busy. Please try again shortly.');
+
+    const entry = { until: Infinity };
+    pending.set(number, entry);
     try {
-        const sent = await reply(text);
-        if (sent == null) {
-            console.warn('[pairing] Socket returned no delivery confirmation.');
+        const result = await requestCode(number);
+        if (result.hold) entry.until = Date.now() + LINK_WINDOW_MS;
+        if (result.alreadyConnected) return await reply('This number is already connected to the pairing server.');
+        if (!result.code) return await reply(`❌ ${result.error}`);
+
+        const text = `*Nobita-MD Pairing Code*\n\n${result.code}\n\nUse this code in WhatsApp Linked Devices. The session is not connected until WhatsApp confirms the link.`;
+        try {
+            const sent = await conn.sendMessage(privateJid, { text });
+            if (sent == null) throw new Error('Missing send confirmation');
+        } catch {
+            // Never include credentials or provider errors in a group or log.
+            if (needsNotice) return await reply('I could not DM you the code. Wait two minutes, then retry in a private chat with the bot.');
             return;
         }
-    } catch (error) {
-        console.error('[pairing] Could not send WhatsApp reply:', error?.name || 'Error');
-        await react('❌');
-        return;
+        if (needsNotice) return await reply('Pairing code sent to your private chat. Complete the link on your phone.');
+    } finally {
+        if (entry.until === Infinity && pending.get(number) === entry) pending.delete(number);
     }
-    if (reaction) await react(reaction);
 }
 
 const options = { desc: 'Get a pairing code for the bot', category: 'owner', filename: __filename };
-cmd({ ...options, pattern: 'pair', use: '.pair <number>' }, handlePairing);
+cmd({ ...options, pattern: 'pair', alias: ['getpair'], use: '.pair <number>' }, handlePairing);
 cmd({ ...options, pattern: 'pair2', alias: ['getpair2', 'clonebot'], use: '.pair2 <number>' }, handlePairing);
