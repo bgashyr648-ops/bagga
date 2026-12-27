@@ -38,7 +38,7 @@ const make = (opts = {}) => {
     } };
     return { calls, sent, commands, advance: ms => { now += ms; }, run: (name, from = sender, more = {}) => {
         const cmd = commands.find(x => x.pattern === name) || commands.find(x => x.alias.includes(name));
-        return cmd.handler(conn, {}, {}, { from, sender, args: [], command: name, ...more });
+        return cmd.handler(conn, {}, {}, { from, sender, senderNumber: number, args: [], command: name, ...more });
     } };
 };
 
@@ -49,15 +49,16 @@ for (const name of ['pair', 'pair2']) {
         assert.equal(f.sent.length, 1);
         assert.equal(f.sent[0].to, sender);
         assert.match(f.sent[0].text, new RegExp(code));
-        assert.match(f.sent[0].text, /not connected until/);
+        assert.doesNotMatch(f.sent[0].text, /connected/i);
         assert.equal(f.calls[1].options.params.number, number);
         assert.equal(f.calls[1].options.maxRedirects, 0);
     });
-    test(`${name}: group receives confirmation only; code goes to requesting account`, async () => {
+    test(`${name}: group request gets the code in the same group`, async () => {
         const f = make();
         await f.run(name, group);
-        assert.match(f.sent.find(x => x.to === sender).text, new RegExp(code));
-        assert.doesNotMatch(f.sent.find(x => x.to === group).text, new RegExp(code));
+        assert.equal(f.sent.length, 1);
+        assert.equal(f.sent[0].to, group);
+        assert.match(f.sent[0].text, new RegExp(code));
     });
 }
 
@@ -67,26 +68,24 @@ test('commands and aliases still share one handler', async () => {
     for (const name of ['getpair', 'getpair2', 'clonebot']) await make().run(name);
 });
 
-test('do not route a self-issued command code to the other person in a private chat', async () => {
+test('an explicit number is accepted and the reply stays in the invoking private chat', async () => {
     const f = make();
-    const other = '12025550102@s.whatsapp.net';
-    await f.run('pair', other);
-    assert.match(f.sent.find(x => x.to === sender).text, new RegExp(code));
-    assert.doesNotMatch(f.sent.find(x => x.to === other).text, new RegExp(code));
+    await f.run('pair', sender, { args: ['12025550102'] });
+    assert.equal(f.calls[1].options.params.number, '12025550102');
+    assert.equal(f.sent[0].to, sender);
 });
 
-test('resolved LID is used to DM the caller but the PN is used for pairing', async () => {
+test('resolved LID uses the phone number and keeps the response in its original group', async () => {
     const lid = '100000000012345@lid';
     const f = make({ resolve: async () => number });
-    await f.run('pair', group, { sender: lid });
+    await f.run('pair', group, { sender: lid, senderNumber: lid.split('@')[0] });
     assert.equal(f.calls[1].options.params.number, number);
-    assert.equal(f.sent[0].to, lid);
+    assert.equal(f.sent[0].to, group);
 });
 
-test('unresolved LID and another person’s number never start pairing', async () => {
+test('unresolved LID is not passed to the backend as a phone number', async () => {
     const f = make();
-    await f.run('pair2', group, { sender: '100000000012345@lid', args: [number] });
-    await f.run('pair', group, { args: ['12025550102'] });
+    await f.run('pair2', group, { sender: '100000000012345@lid', senderNumber: '100000000012345' });
     assert.equal(f.calls.length, 0);
 });
 
@@ -126,10 +125,9 @@ test('a capacity rejection permits failover; already connected has no code', asy
     assert.match(f.sent[0].text, /already connected/);
 });
 
-test('failed group DM never exposes the code in the group', async () => {
-    const f = make({ send(to) { if (to === sender) throw Error('DM failed'); } });
-    await f.run('pair2', group);
-    const notice = f.sent.find(x => x.to === group);
-    assert.match(notice.text, /could not DM/);
-    assert.doesNotMatch(notice.text, new RegExp(code));
+test('failed delivery does not issue another code during the same attempt window', async () => {
+    const f = make({ send() { throw Error('Delivery failed'); } });
+    await assert.rejects(f.run('pair2', group), /Delivery failed/);
+    await assert.rejects(f.run('pair', group), /Delivery failed/);
+    assert.equal(f.calls.length, 2);
 });

@@ -10,27 +10,6 @@ const LINK_WINDOW_MS = 120000;
 const MAX_TRACKED_NUMBERS = 512;
 const pending = new Map();
 
-function phoneNumber(value) {
-    const label = String(value ?? '').trim();
-    if (!/^\+?[0-9 ()-]+$/.test(label)) return '';
-    const digits = label.replace(/\D/g, '');
-    return /^[1-9]\d{9,14}$/.test(digits) ? digits : '';
-}
-
-async function accountPhone(conn, sender) {
-    const parts = /^(\d+)(?::\d+)?@(s\.whatsapp\.net|lid)$/.exec(sender || '');
-    if (!parts) return '';
-    if (parts[2] === 's.whatsapp.net') return phoneNumber(parts[1]);
-    try {
-        const resolved = String(await lidToPhone(conn, sender) || '');
-        const number = phoneNumber(resolved.replace(/@s\.whatsapp\.net$/, ''));
-        // HT50's helper returns the raw LID when it cannot resolve the PN.
-        return number !== parts[1] ? number : '';
-    } catch {
-        return '';
-    }
-}
-
 async function requestCode(number) {
     let servers;
     try {
@@ -80,17 +59,29 @@ async function requestCode(number) {
     return { error: 'Pairing servers are busy. Please try again shortly.' };
 }
 
-async function handlePairing(conn, mek, m, { from, args, sender, command }) {
-    if (typeof from !== 'string' || !/@(?:g\.us|s\.whatsapp\.net|lid)$/.test(from)) return;
-    const privateJid = typeof sender === 'string' ? sender.replace(/:\d+(?=@)/, '') : '';
-    const needsNotice = from !== privateJid;
-    const reply = (text) => conn.sendMessage(from, { text });
-    const number = await accountPhone(conn, sender);
-    const usage = command === 'pair2' ? '.pair2' : '.pair';
+async function handlePairing(conn, mek, m, { from, args, sender, senderNumber, command }) {
+    const key = mek?.key || m?.key;
+    const reply = (text) => mek?.key
+        ? conn.sendMessage(from, { text }, { quoted: mek })
+        : conn.sendMessage(from, { text });
+    const react = async (emoji) => {
+        if (!key) return;
+        try { await conn.sendMessage(from, { react: { text: emoji, key } }); } catch {}
+    };
 
-    if (!number) return reply('Could not verify your WhatsApp number. Try again from a private chat with the bot.');
-    if (args?.length && phoneNumber(args.join(' ')) !== number) {
-        return reply(`Use ${usage} with no number, or enter only your own number with country code.`);
+    let number = args?.[0] ?? senderNumber;
+    if (args?.[0] == null && sender?.includes('@lid')) {
+        const rawLid = sender.split('@')[0].split(':')[0];
+        if (String(number ?? '').replace(/\D/g, '') === rawLid) number = '';
+        try {
+            const resolved = await lidToPhone(conn, sender);
+            if (resolved && String(resolved).replace(/\D/g, '') !== rawLid) number = resolved;
+        } catch {}
+    }
+    number = String(number ?? '').replace(/\D/g, '');
+    if (number.length < 10 || number.length > 15) {
+        await react('❌');
+        return reply(`❌ Enter a valid number with country code. Usage: .${command === 'pair2' ? 'pair2' : 'pair'} <number>`);
     }
 
     const now = Date.now();
@@ -101,21 +92,16 @@ async function handlePairing(conn, mek, m, { from, args, sender, command }) {
     const entry = { until: Infinity };
     pending.set(number, entry);
     try {
+        await react('⏳');
         const result = await requestCode(number);
         if (result.hold) entry.until = Date.now() + LINK_WINDOW_MS;
-        if (result.alreadyConnected) return await reply('This number is already connected to the pairing server.');
-        if (!result.code) return await reply(`❌ ${result.error}`);
-
-        const text = `*Nobita-MD Pairing Code*\n\n${result.code}\n\nUse this code in WhatsApp Linked Devices. The session is not connected until WhatsApp confirms the link.`;
-        try {
-            const sent = await conn.sendMessage(privateJid, { text });
-            if (sent == null) throw new Error('Missing send confirmation');
-        } catch {
-            // Never include credentials or provider errors in a group or log.
-            if (needsNotice) return await reply('I could not DM you the code. Wait two minutes, then retry in a private chat with the bot.');
-            return;
+        if (result.alreadyConnected) return await reply('ℹ️ This number is already connected. No new pairing code is needed.');
+        if (!result.code) {
+            await react('❌');
+            return await reply(`❌ ${result.error}`);
         }
-        if (needsNotice) return await reply('Pairing code sent to your private chat. Complete the link on your phone.');
+        const sent = await reply(`*Nobita-MD Pairing Code*\n\n${result.code}`);
+        if (sent != null) await react('✅');
     } finally {
         if (entry.until === Infinity && pending.get(number) === entry) pending.delete(number);
     }
