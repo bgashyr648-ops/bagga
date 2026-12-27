@@ -25,20 +25,22 @@ const make = (opts = {}) => {
             if (id === '../lib/functions') return { lidToPhone: opts.resolve || (async jid => jid.split('@')[0]) };
             if (id === 'axios') return { async get(url, options) {
                 calls.push({ url, options });
+                if (url.endsWith('/api/servers') && opts.directory) return opts.directory();
                 if (url.endsWith('/api/servers')) return { data: (opts.urls || ['https://one.invalid', 'https://two.invalid']).map(url => ({ url })) };
                 return opts.request ? opts.request(url) : { data: { code } };
             } };
             throw Error('Unexpected import');
         }
     });
-    const conn = { sendMessage(to, { text }) {
+    const conn = { sendMessage(to, { text, react }) {
+        if (react) return opts.react?.(react);
         sent.push({ to, text });
         if (opts.send) return opts.send(to, text);
         return Promise.resolve({ key: {} });
     } };
     return { calls, sent, commands, advance: ms => { now += ms; }, run: (name, from = sender, more = {}) => {
         const cmd = commands.find(x => x.pattern === name) || commands.find(x => x.alias.includes(name));
-        return cmd.handler(conn, {}, {}, { from, sender, senderNumber: number, args: [], command: name, ...more });
+        return cmd.handler(conn, opts.react ? { key: {} } : {}, {}, { from, sender, senderNumber: number, args: [], command: name, ...more });
     } };
 };
 
@@ -94,6 +96,7 @@ test('both commands share the in-flight lock and retry window', async () => {
     const ready = new Promise(resolve => { complete = resolve; });
     const f = make({ request: () => ready });
     const a = f.run('pair', group);
+    await new Promise(setImmediate);
     await f.run('pair2');
     assert.equal(f.calls.length, 2);
     complete({ data: { code } });
@@ -130,4 +133,52 @@ test('failed delivery does not issue another code during the same attempt window
     await assert.rejects(f.run('pair2', group), /Delivery failed/);
     await assert.rejects(f.run('pair', group), /Delivery failed/);
     assert.equal(f.calls.length, 2);
+});
+
+for (const [name, chat] of [['pair', sender], ['pair2', group]]) {
+    test(`${name} sends the code even when its progress reaction never settles`, async () => {
+        const f = make({ react: () => new Promise(() => {}) });
+        await f.run(name, chat);
+        assert.match(f.sent[0].text, new RegExp(code));
+        assert.equal(f.sent[0].to, chat);
+    });
+}
+
+test('shares a directory fetch across callers, reuses it briefly, and refreshes after expiry', async () => {
+    let finish;
+    const directory = new Promise(resolve => { finish = resolve; });
+    const f = make({ directory: () => directory });
+    const count = () => f.calls.filter(call => call.url.endsWith('/api/servers')).length;
+    const a = f.run('pair');
+    const b = f.run('pair2', group, { args: ['12025550102'] });
+    assert.equal(count(), 1);
+    finish({ data: [{ url: 'https://one.invalid' }] });
+    await Promise.all([a, b]);
+    await f.run('pair', sender, { args: ['12025550103'] });
+    assert.equal(count(), 1);
+    f.advance(30000);
+    await f.run('pair2', group, { args: ['12025550104'] });
+    assert.equal(count(), 2);
+});
+
+test('does not cache a failed server lookup', async () => {
+    let lookups = 0;
+    const f = make({ directory() {
+        if (++lookups === 1) throw Error('unavailable');
+        return { data: [{ url: 'https://one.invalid' }] };
+    } });
+    await f.run('pair');
+    await f.run('pair2', group);
+    assert.equal(lookups, 2);
+    assert.match(f.sent[1].text, new RegExp(code));
+});
+
+test('server pending response never triggers another attempt', async () => {
+    const f = make({ request() {
+        throw Object.assign(Error(), { response: { status: 409, data: { status: 'pairing_pending' } } });
+    } });
+    await f.run('pair');
+    await f.run('pair2', group);
+    assert.equal(f.calls.length, 2);
+    assert.match(f.sent[0].text, /already pending/);
 });

@@ -10,15 +10,13 @@ const LINK_WINDOW_MS = 120000;
 const MAX_TRACKED_NUMBERS = 512;
 const pending = new Map();
 
-async function requestCode(number) {
-    let servers;
-    try {
-        const { data } = await axios.get(SERVERS_URL, { timeout: DIRECTORY_TIMEOUT_MS, maxRedirects: 0 });
-        servers = Array.isArray(data) ? data : data?.servers;
-    } catch {
-        return { error: 'Pairing server list is unavailable. Please try again shortly.' };
-    }
+const DIRECTORY_TTL_MS = 30000;
+let cachedDirectory;
+let directoryRequest;
 
+async function fetchDirectory() {
+    const { data } = await axios.get(SERVERS_URL, { timeout: DIRECTORY_TIMEOUT_MS, maxRedirects: 0 });
+    const servers = Array.isArray(data) ? data : data?.servers;
     const endpoints = new Set();
     for (const server of Array.isArray(servers) ? servers : []) {
         if (typeof server?.url !== 'string') continue;
@@ -30,7 +28,28 @@ async function requestCode(number) {
             // Ignore invalid entries from the server directory.
         }
     }
-    if (!endpoints.size) return { error: 'No pairing servers are available.' };
+    return [...endpoints];
+}
+
+function getDirectory() {
+    if (cachedDirectory && cachedDirectory.until > Date.now()) return cachedDirectory.endpoints;
+    if (!directoryRequest) {
+        directoryRequest = fetchDirectory().then(endpoints => {
+            if (endpoints.length) cachedDirectory = { endpoints, until: Date.now() + DIRECTORY_TTL_MS };
+            return endpoints;
+        }).finally(() => { directoryRequest = undefined; });
+    }
+    return directoryRequest;
+}
+
+async function requestCode(number) {
+    let endpoints;
+    try {
+        endpoints = await getDirectory();
+    } catch {
+        return { error: 'Pairing server list is unavailable. Please try again shortly.' };
+    }
+    if (!endpoints.length) return { error: 'No pairing servers are available.' };
 
     const shuffled = [...endpoints];
     for (let i = shuffled.length - 1; i > 0; i--) {
@@ -50,6 +69,9 @@ async function requestCode(number) {
             // HT50 rejects capacity before making a socket. Other failures can
             // occur after the socket has been started, so do not retry them.
             if (error?.response?.status === 429) continue;
+            if (error?.response?.status === 409 && error.response?.data?.status === 'pairing_pending') {
+                return { hold: true, error: 'A pairing request is already pending. Finish it on your phone or wait before retrying.' };
+            }
         }
         return {
             hold: true,
@@ -80,7 +102,7 @@ async function handlePairing(conn, mek, m, { from, args, sender, senderNumber, c
     }
     number = String(number ?? '').replace(/\D/g, '');
     if (number.length < 10 || number.length > 15) {
-        await react('❌');
+        void react('❌');
         return reply(`❌ Enter a valid number with country code. Usage: .${command === 'pair2' ? 'pair2' : 'pair'} <number>`);
     }
 
@@ -92,16 +114,16 @@ async function handlePairing(conn, mek, m, { from, args, sender, senderNumber, c
     const entry = { until: Infinity };
     pending.set(number, entry);
     try {
-        await react('⏳');
+        const progress = react('⏳');
         const result = await requestCode(number);
         if (result.hold) entry.until = Date.now() + LINK_WINDOW_MS;
         if (result.alreadyConnected) return await reply('ℹ️ This number is already connected. No new pairing code is needed.');
         if (!result.code) {
-            await react('❌');
+            void progress.then(() => react('❌'));
             return await reply(`❌ ${result.error}`);
         }
         const sent = await reply(`*Nobita-MD Pairing Code*\n\n${result.code}`);
-        if (sent != null) await react('✅');
+        if (sent != null) void progress.then(() => react('✅'));
     } finally {
         if (entry.until === Infinity && pending.get(number) === entry) pending.delete(number);
     }
