@@ -7,22 +7,23 @@ const axios = require('axios');
 
 // VoiceClip urls
 const voiceClips = [
-    'https://files.catbox.moe/tuueyw.mp3',
-    'https://files.catbox.moe/pw4yuu.mp3',
-    'https://files.catbox.moe/q56rza.mp3',
-    'https://files.catbox.moe/ldrebe.mp3',
-    'https://files.catbox.moe/cpjqjd.mp3',
-    'https://files.catbox.moe/v5c4fd.mp3',
-    'https://files.catbox.moe/naub62.mp3',
-    'https://files.catbox.moe/ez7wvh.mp3',
-    'https://files.catbox.moe/3ruryr.mp3',
-    'https://files.catbox.moe/hk2fjw.mp3',
-    'https://files.catbox.moe/hk2fjw.mp3',
-    'https://files.catbox.moe/pvymqf.mp3',
-    'https://files.catbox.moe/md2jm5.mp3',
-    'https://files.catbox.moe/ypx92a.mp3',
-    'https://files.catbox.moe/7tv2do.mp3',
-    'https://files.catbox.moe/sr8k3y.mp3'
+'https://files.catbox.moe/tuueyw.mp3',
+'https://files.catbox.moe/zoi4pv.mp3',
+'https://files.catbox.moe/0lqrkj.mp3',
+'https://files.catbox.moe/fvvcme.mp3',
+'https://files.catbox.moe/cegs9m.mp3',
+'https://files.catbox.moe/bn15ko.mp3',
+'https://files.catbox.moe/orpo6p.mp3',
+'https://files.catbox.moe/z8yvye.mp3',
+'https://files.catbox.moe/v85nvn.mp3',
+'https://files.catbox.moe/69x7tm.mp3',
+'https://files.catbox.moe/3khr6k.mp3',
+'https://files.catbox.moe/zbnvj8.mp3',
+'https://files.catbox.moe/kxpmr9.mp3',
+'https://files.catbox.moe/8l439j.mp3',
+'https://files.catbox.moe/4234tu.mp3',
+'https://files.catbox.moe/jh482f.mp3',
+'https://files.catbox.moe/d0xzh1.mp3'
 ];
 
 // Fixed delay of 3 seconds
