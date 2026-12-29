@@ -1,4 +1,5 @@
 const { cmd } = require('../command');
+const { isKickVoiceCommand, sendKickVoice } = require('./kick-voice');
 
 cmd({
   pattern: "end",
@@ -16,7 +17,10 @@ cmd({
   isGroup,
   sender,
   metadata,
-  reply
+  reply,
+  command,
+  body,
+  prefix
 }) => {
   try {
     if (!isGroup) return await reply("⚠️ This command only works in groups.");
@@ -43,6 +47,7 @@ cmd({
 
     await conn.groupParticipantsUpdate(from, jids, "remove");
     await reply(`✅ Successfully removed ${jids.length} member${jids.length > 1 ? 's' : ''} from the group.`);
+    if (isKickVoiceCommand({ body, text: m?.text, message: mek?.message, prefix, command }, ["kickall"])) await sendKickVoice(conn, from, mek);
 
   } catch (err) {
     console.error(err);

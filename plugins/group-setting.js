@@ -1,4 +1,5 @@
 const { cmd } = require("../command");
+const { isKickVoiceCommand, sendKickVoice } = require("./kick-voice");
 
 // ==================== KICK COMMAND ====================
 cmd({
@@ -17,7 +18,10 @@ isGroup,
 quoted,
 reply,
 botNumber2,
-botNumber
+botNumber,
+command,
+body,
+prefix
 }) => {
 try {
 if (!isGroup) return await reply("⚠️ This command only works in groups.");
@@ -38,6 +42,7 @@ if (users === self) return await reply("👑 That's the owner! I can't remove th
 
 await conn.groupParticipantsUpdate(from, [users], "remove");
 await reply(`*✅ Successfully removed from group.*`, { mentions: [users] });
+if (isKickVoiceCommand({ body, text: m?.text, message: mek?.message, prefix, command }, ["k", "kick"])) await sendKickVoice(conn, from, mek);
 
 } catch (err) {
 console.error(err);
