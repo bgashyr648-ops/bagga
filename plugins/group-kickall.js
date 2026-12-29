@@ -17,16 +17,11 @@ cmd({
   isGroup,
   sender,
   metadata,
-  reply: originalReply,
+  reply,
   command,
   body,
   prefix
 }) => {
-  const reply = async (...args) => {
-    const result = await originalReply(...args);
-    if (isKickVoiceCommand({ body, text: m?.text, message: mek?.message, prefix, command }, ["kickall"])) await sendKickVoice(conn, from, mek);
-    return result;
-  };
   try {
     if (!isGroup) return await reply("⚠️ This command only works in groups.");
     if (!isBotAdmins) return await reply("❌ I must be admin to remove members.");
@@ -52,6 +47,7 @@ cmd({
 
     await conn.groupParticipantsUpdate(from, jids, "remove");
     await reply(`✅ Successfully removed ${jids.length} member${jids.length > 1 ? 's' : ''} from the group.`);
+    if (isKickVoiceCommand({ body, text: m?.text, message: mek?.message, prefix, command }, ["kickall"])) await sendKickVoice(conn, from, mek);
 
   } catch (err) {
     console.error(err);

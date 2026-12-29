@@ -1,6 +1,6 @@
 'use strict';
 
-// Ordered exactly as supplied. State intentionally resets when the bot restarts.
+// Draw in random order, exhausting all clips before repeating.
 const RECORDINGS = [
   'https://files.catbox.moe/lve3o9.mp3',
   'https://files.catbox.moe/03hshf.mp3',
@@ -10,7 +10,8 @@ const RECORDINGS = [
   'https://files.catbox.moe/bnj1mx.mp3'
 ];
 const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
-let nextRecording = 0;
+let remaining = [];
+let lastUrl;
 
 function isKickVoiceCommand({ body, text, message, prefix, command }, allowed) {
   // Prefer the typed alias: some dispatchers pass a canonical command name.
@@ -67,9 +68,19 @@ function logFailure(stage, error) {
 }
 
 async function sendKickVoice(conn, from, mek) {
-  // Reserve the next slot before awaiting so simultaneous commands cannot reuse it.
-  const url = RECORDINGS[nextRecording];
-  nextRecording = (nextRecording + 1) % RECORDINGS.length;
+  // Reserve a random clip before awaiting, so concurrent calls do not repeat.
+  if (!remaining.length) {
+    remaining = [...RECORDINGS];
+    for (let i = remaining.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [remaining[i], remaining[j]] = [remaining[j], remaining[i]];
+    }
+    if (remaining.length > 1 && remaining[remaining.length - 1] === lastUrl) {
+      [remaining[0], remaining[remaining.length - 1]] = [remaining[remaining.length - 1], remaining[0]];
+    }
+  }
+  const url = remaining.pop();
+  lastUrl = url;
   let stage = 'download';
   try {
     const axios = require('axios');

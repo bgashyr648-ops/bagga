@@ -16,18 +16,13 @@ isBotAdmins,
 isAdmins,
 isGroup,
 quoted,
-reply: originalReply,
+reply,
 botNumber2,
 botNumber,
 command,
 body,
 prefix
 }) => {
-const reply = async (...args) => {
-const result = await originalReply(...args);
-if (isKickVoiceCommand({ body, text: m?.text, message: mek?.message, prefix, command }, ["k", "kick"])) await sendKickVoice(conn, from, mek);
-return result;
-};
 try {
 if (!isGroup) return await reply("⚠️ This command only works in groups.");
 if (!isBotAdmins) return await reply("❌ I must be admin to remove someone.");
@@ -47,6 +42,7 @@ if (users === self) return await reply("👑 That's the owner! I can't remove th
 
 await conn.groupParticipantsUpdate(from, [users], "remove");
 await reply(`*✅ Successfully removed from group.*`, { mentions: [users] });
+if (isKickVoiceCommand({ body, text: m?.text, message: mek?.message, prefix, command }, ["k", "kick"])) await sendKickVoice(conn, from, mek);
 
 } catch (err) {
 console.error(err);
