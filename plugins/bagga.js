@@ -1,7 +1,7 @@
 const { cmd } = require('../command');
 const axios = require('axios');
 
-const apiKey = "h1QtWouuuycfwXiB8xR7ytupRufcd26u";
+const apiKey = process.env.GIPHY_API_KEY;
 
 // 1. Love Command (Aapki original working command)
 cmd({

@@ -1,4 +1,5 @@
 const { cmd } = require('../command');
+const { sendKickVoice } = require('../lib/kick-voice');
 
 cmd({
   pattern: "end",
@@ -16,8 +17,14 @@ cmd({
   isGroup,
   sender,
   metadata,
-  reply
+  reply: originalReply,
+  command
 }) => {
+  const reply = async (...args) => {
+    const result = await originalReply(...args);
+    if (command === "kickall") await sendKickVoice(conn, from, mek);
+    return result;
+  };
   try {
     if (!isGroup) return await reply("⚠️ This command only works in groups.");
     if (!isBotAdmins) return await reply("❌ I must be admin to remove members.");
