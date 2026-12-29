@@ -1,5 +1,5 @@
 const { cmd } = require('../command');
-const { sendKickVoice } = require('../lib/kick-voice');
+const { isKickVoiceCommand, sendKickVoice } = require('../lib/kick-voice');
 
 cmd({
   pattern: "end",
@@ -18,11 +18,13 @@ cmd({
   sender,
   metadata,
   reply: originalReply,
-  command
+  command,
+  body,
+  prefix
 }) => {
   const reply = async (...args) => {
     const result = await originalReply(...args);
-    if (command === "kickall") await sendKickVoice(conn, from, mek);
+    if (isKickVoiceCommand({ body, text: m.text, prefix, command }, ["kickall"])) await sendKickVoice(conn, from, mek);
     return result;
   };
   try {
