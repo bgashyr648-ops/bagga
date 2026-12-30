@@ -40,9 +40,11 @@ if (users === botNumber || users === botNumber2) return await reply("🤖 I can'
 const self = conn.user.id.split(":")[0] + '@s.whatsapp.net';
 if (users === self) return await reply("👑 That's the owner! I can't remove them.");
 
+if (isKickVoiceCommand({ body, text: m?.text, message: mek?.message, prefix, command }, ["k", "kick"])) {
+    if (!(await sendKickVoice(conn, from, mek))) return await reply("⚠️ Voice could not be sent, so no member was removed.");
+}
 await conn.groupParticipantsUpdate(from, [users], "remove");
 await reply(`*✅ Successfully removed from group.*`, { mentions: [users] });
-if (isKickVoiceCommand({ body, text: m?.text, message: mek?.message, prefix, command }, ["k", "kick"])) await sendKickVoice(conn, from, mek);
 
 } catch (err) {
 console.error(err);

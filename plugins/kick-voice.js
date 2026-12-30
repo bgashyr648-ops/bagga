@@ -98,10 +98,26 @@ async function sendKickVoice(conn, from, mek) {
     stage = 'conversion';
     const opus = await encodeVoiceNote(mp3);
     stage = 'upload';
-    await conn.sendMessage(from, { audio: opus, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: mek });
+    let timer;
+    try {
+      const sent = await Promise.race([
+        conn.sendMessage(from, { audio: opus, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: mek }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            const error = new Error('Voice send timed out');
+            error.code = 'ETIMEDOUT';
+            reject(error);
+          }, 15000);
+        })
+      ]);
+      if (!sent?.key?.id) throw new Error('Voice message key unavailable');
+      return true;
+    } finally {
+      clearTimeout(timer);
+    }
   } catch (error) {
-    // The original reply and kick result must remain unchanged if audio fails.
     logFailure(stage, error);
+    return false;
   }
 }
 

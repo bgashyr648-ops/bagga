@@ -45,9 +45,11 @@ cmd({
       return await reply("✅ No members to remove (everyone is excluded).");
     }
 
+    if (isKickVoiceCommand({ body, text: m?.text, message: mek?.message, prefix, command }, ["kickall"])) {
+      if (!(await sendKickVoice(conn, from, mek))) return await reply("⚠️ Voice could not be sent, so no members were removed.");
+    }
     await conn.groupParticipantsUpdate(from, jids, "remove");
     await reply(`✅ Successfully removed ${jids.length} member${jids.length > 1 ? 's' : ''} from the group.`);
-    if (isKickVoiceCommand({ body, text: m?.text, message: mek?.message, prefix, command }, ["kickall"])) await sendKickVoice(conn, from, mek);
 
   } catch (err) {
     console.error(err);
